@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Prompt Vault (MVP)</title>
+  <style>
+    body{font-family:system-ui, sans-serif; margin:16px; max-width:880px}
+    .row{display:flex; gap:8px; flex-wrap:wrap}
+    textarea,input,select,button{font-size:16px}
+    textarea{width:100%; min-height:110px}
+    .card{border:1px solid #ccc; border-radius:10px; padding:12px; margin:10px 0}
+    .muted{opacity:.7}
+    .btn{padding:10px 12px; border-radius:10px; border:1px solid #999; background:#fff}
+    .btn.primary{border-color:#333; font-weight:700}
+    .list{display:grid; gap:8px}
+    .item{border:1px solid #ddd; border-radius:10px; padding:10px}
+    .item b{display:block}
+    .toast{position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#111; color:#fff;
+      padding:10px 14px; border-radius:999px; display:none}
+    .tabs button{margin-right:6px}
+    .out{user-select:text; white-space:pre-wrap; border:2px dashed #999; padding:12px; border-radius:12px}
+  </style>
+</head>
+<body>
+  <h1>Prompt Vault（自分用MVP）</h1>
+  <div class="tabs row">
+    <button class="btn primary" id="tabMain">メイン</button>
+    <button class="btn" id="tabChar">キャラクター</button>
+    <button class="btn" id="tabOut">出力</button>
+  </div>
+
+  <div id="viewMain"></div>
+  <div id="viewChar" style="display:none"></div>
+  <div id="viewOut" style="display:none"></div>
+
+  <div class="toast" id="toast">コピーしました</div>
+
+<script>
+const LS_KEY = "prompt_vault_mvp_v1";
+const state = load() ?? {
+  mains: [],
+  chars: [],
+  selectedMainId: null,
+  selectedCharId: null,
+  includeNeg: true,
+};
+
+function save(){ localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+function load(){ try { return JSON.parse(localStorage.getItem(LS_KEY)); } catch { return null; } }
+function uid(){ return Math.random().toString(36).slice(2,10) + Date.now().toString(36); }
+
+function toast(msg="コピーしました"){
+  const t=document.getElementById("toast");
+  t.textContent=msg; t.style.display="block";
+  setTimeout(()=>t.style.display="none", 1200);
+}
+
+function setTab(which){
+  document.getElementById("viewMain").style.display = which==="main" ? "" : "none";
+  document.getElementById("viewChar").style.display = which==="char" ? "" : "none";
+  document.getElementById("viewOut").style.display  = which==="out"  ? "" : "none";
+  document.getElementById("tabMain").className = "btn" + (which==="main"?" primary":"");
+  document.getElementById("tabChar").className = "btn" + (which==="char"?" primary":"");
+  document.getElementById("tabOut").className  = "btn" + (which==="out" ?" primary":"");
+  render();
+}
+
+document.getElementById("tabMain").onclick = ()=>setTab("main");
+document.getElementById("tabChar").onclick = ()=>setTab("char");
+document.getElementById("tabOut").onclick  = ()=>setTab("out");
+
+function render(){
+  renderMain();
+  renderChar();
+  renderOut();
+  save();
+}
+
+function renderMain(){
+  const el=document.getElementById("viewMain");
+  el.innerHTML = `
+    <div class="card">
+      <h2>メインプロンプト</h2>
+      <div class="row">
+        <input id="mainTitle" placeholder="タイトル（例：アニメ調・上半身・室内）" style="flex:1" />
+        <button class="btn primary" id="addMain">追加</button>
+      </div>
+      <div class="muted" style="margin-top:6px">本文（構図・絵柄・品質などをまとめて）</div>
+      <textarea id="mainText" placeholder="例：best quality, masterpiece, anime style, upper body, ..."></textarea>
+      <div class="muted">ネガ（任意）</div>
+      <textarea id="mainNeg" placeholder="例：lowres, bad hands, ..."></textarea>
+    </div>
+    <div class="card">
+      <h3>登録済み</h3>
+      <div class="list" id="mainList"></div>
+    </div>
+  `;
+
+  el.querySelector("#addMain").onclick = ()=>{
+    const title = el.querySelector("#mainTitle").value.trim();
+    const text  = el.querySelector("#mainText").value.trim();
+    const neg   = el.querySelector("#mainNeg").value.trim();
+    if(!title || !text){ toast("タイトルと本文は必須"); return; }
+    const id=uid();
+    state.mains.unshift({id, title, text, neg, updatedAt: Date.now()});
+    state.selectedMainId ||= id;
+    el.querySelector("#mainTitle").value="";
+    el.querySelector("#mainText").value="";
+    el.querySelector("#mainNeg").value="";
+    render();
+  };
+
+  const list=el.querySelector("#mainList");
+  list.innerHTML = state.mains.map(m=>`
+    <div class="item">
+      <b>${escapeHtml(m.title)}</b>
+      <div class="muted">更新：${new Date(m.updatedAt).toLocaleString()}</div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn ${state.selectedMainId===m.id?"primary":""}" data-act="sel" data-id="${m.id}">
+          ${state.selectedMainId===m.id?"選択中":"選択"}
+        </button>
+        <button class="btn" data-act="edit" data-id="${m.id}">編集</button>
+        <button class="btn" data-act="del" data-id="${m.id}">削除</button>
+      </div>
+    </div>
+  `).join("");
+
+  list.onclick = (e)=>{
+    const btn=e.target.closest("button"); if(!btn) return;
+    const id=btn.dataset.id;
+    const act=btn.dataset.act;
+    const m=state.mains.find(x=>x.id===id);
+    if(!m) return;
+    if(act==="sel"){ state.selectedMainId=id; render(); }
+    if(act==="del"){
+      state.mains = state.mains.filter(x=>x.id!==id);
+      if(state.selectedMainId===id) state.selectedMainId = state.mains[0]?.id ?? null;
+      render();
+    }
+    if(act==="edit"){
+      const title=prompt("タイトル", m.title); if(title===null) return;
+      const text=prompt("本文（カンマ区切り推奨）", m.text); if(text===null) return;
+      const neg =prompt("ネガ（任意）", m.neg ?? ""); if(neg===null) return;
+      m.title=title.trim(); m.text=text.trim(); m.neg=neg.trim(); m.updatedAt=Date.now();
+      render();
+    }
+  };
+}
+
+function renderChar(){
+  const el=document.getElementById("viewChar");
+  el.innerHTML = `
+    <div class="card">
+      <h2>キャラクタープロンプト</h2>
+      <div class="row">
+        <input id="charName" placeholder="キャラ名（例：レンニナール）" style="flex:1" />
+        <button class="btn primary" id="addChar">追加</button>
+      </div>
+      <div class="muted" style="margin-top:6px">本文（体型/服装/表情などをまとめて）</div>
+      <textarea id="charText" placeholder="例：1girl, slim body, black dress, smile, ..."></textarea>
+      <div class="muted">ネガ（任意）</div>
+      <textarea id="charNeg" placeholder="例：extra fingers, ..."></textarea>
+    </div>
+    <div class="card">
+      <h3>登録済み</h3>
+      <div class="list" id="charList"></div>
+    </div>
+  `;
+
+  el.querySelector("#addChar").onclick = ()=>{
+    const name = el.querySelector("#charName").value.trim();
+    const text = el.querySelector("#charText").value.trim();
+    const neg  = el.querySelector("#charNeg").value.trim();
+    if(!name || !text){ toast("名前と本文は必須"); return; }
+    const id=uid();
+    state.chars.unshift({id, name, text, neg, updatedAt: Date.now()});
+    state.selectedCharId ||= id;
+    el.querySelector("#charName").value="";
+    el.querySelector("#charText").value="";
+    el.querySelector("#charNeg").value="";
+    render();
+  };
+
+  const list=el.querySelector("#charList");
+  list.innerHTML = state.chars.map(c=>`
+    <div class="item">
+      <b>${escapeHtml(c.name)}</b>
+      <div class="muted">更新：${new Date(c.updatedAt).toLocaleString()}</div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn ${state.selectedCharId===c.id?"primary":""}" data-act="sel" data-id="${c.id}">
+          ${state.selectedCharId===c.id?"選択中":"選択"}
+        </button>
+        <button class="btn" data-act="edit" data-id="${c.id}">編集</button>
+        <button class="btn" data-act="del" data-id="${c.id}">削除</button>
+      </div>
+    </div>
+  `).join("");
+
+  list.onclick = (e)=>{
+    const btn=e.target.closest("button"); if(!btn) return;
+    const id=btn.dataset.id;
+    const act=btn.dataset.act;
+    const c=state.chars.find(x=>x.id===id);
+    if(!c) return;
+    if(act==="sel"){ state.selectedCharId=id; render(); }
+    if(act==="del"){
+      state.chars = state.chars.filter(x=>x.id!==id);
+      if(state.selectedCharId===id) state.selectedCharId = state.chars[0]?.id ?? null;
+      render();
+    }
+    if(act==="edit"){
+      const name=prompt("キャラ名", c.name); if(name===null) return;
+      const text=prompt("本文（カンマ区切り推奨）", c.text); if(text===null) return;
+      const neg =prompt("ネガ（任意）", c.neg ?? ""); if(neg===null) return;
+      c.name=name.trim(); c.text=text.trim(); c.neg=neg.trim(); c.updatedAt=Date.now();
+      render();
+    }
+  };
+}
+
+function buildOutput(){
+  const m = state.mains.find(x=>x.id===state.selectedMainId);
+  const c = state.chars.find(x=>x.id===state.selectedCharId);
+  const parts=[];
+  if(m?.text) parts.push(m.text.trim().replace(/\s+/g," ").replace(/,\s*/g,", "));
+  if(c?.text) parts.push(c.text.trim().replace(/\s+/g," ").replace(/,\s*/g,", "));
+  if(state.includeNeg){
+    const negs=[];
+    if(m?.neg) negs.push(m.neg.trim().replace(/\s+/g," ").replace(/,\s*/g,", "));
+    if(c?.neg) negs.push(c.neg.trim().replace(/\s+/g," ").replace(/,\s*/g,", "));
+    if(negs.length) parts.push(`negative: ${negs.join(", ")}`);
+  }
+  return parts.filter(Boolean).join(", ");
+}
+
+function renderOut(){
+  const el=document.getElementById("viewOut");
+  const m = state.mains.find(x=>x.id===state.selectedMainId);
+  const c = state.chars.find(x=>x.id===state.selectedCharId);
+  const out = buildOutput();
+
+  el.innerHTML = `
+    <div class="card">
+      <h2>出力（タップでコピー）</h2>
+      <div class="muted">メイン：${m?escapeHtml(m.title):"未選択"} / キャラ：${c?escapeHtml(c.name):"未選択"}</div>
+      <div class="row" style="margin-top:8px; align-items:center">
+        <label class="row" style="align-items:center; gap:6px">
+          <input type="checkbox" id="incNeg" ${state.includeNeg?"checked":""} />
+          ネガも含める
+        </label>
+        <button class="btn" id="copyBtn">コピー</button>
+      </div>
+      <div class="out" id="outBox" style="margin-top:10px">${escapeHtml(out || "（メインとキャラを選択してください）")}</div>
+      <div class="muted" style="margin-top:8px">※出力欄をタップしてもコピーできます</div>
+    </div>
+  `;
+
+  el.querySelector("#incNeg").onchange = (e)=>{ state.includeNeg = e.target.checked; render(); };
+
+  async function doCopy(){
+    const txt = buildOutput();
+    if(!txt){ toast("出力が空です"); return; }
+    try{
+      await navigator.clipboard.writeText(txt);
+      toast("コピーしました");
+    }catch{
+      // 古い環境向けフォールバック
+      const ta=document.createElement("textarea");
+      ta.value=txt; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy");
+      ta.remove();
+      toast("コピーしました");
+    }
+  }
+  el.querySelector("#copyBtn").onclick = doCopy;
+  el.querySelector("#outBox").onclick = doCopy;
+}
+
+function escapeHtml(s){
+  return (s??"").toString().replace(/[&<>"']/g, c=>({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  })[c]);
+}
+
+render();
+</script>
+</body>
+</html>
